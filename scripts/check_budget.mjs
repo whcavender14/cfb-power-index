@@ -1,6 +1,6 @@
 // Performance budget, checked after `vite build` (gzip sizes, as GitHub Pages serves them). Fails the build when exceeded.
 // Budgets and the before/after measurements: docs/website/PERFORMANCE.md.
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { gzipSync } from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 
@@ -21,7 +21,8 @@ for (const f of js.filter(f => f !== entry)) check(`Chunk ${f.replace(/-[\w-]{8}
 for (const f of assets.filter(f => f.endsWith('.css'))) check('CSS (all pages)', gz(`${dist}assets/${f}`), 25)   // was 20; raised for the Compare teams panel, phone layout rules and gold matchup outlines
 check('Home data (index + teams)', gz(`${data}index.json`) + gz(`${data}teams.json`), 30)
 check('games.json (Games, What if)', gz(`${data}games.json`), 50)
-check('scenario.json (What if, lazy)', gz(`${data}scenario.json`), 1200)   // 10,000 simulations (was 250 KB at 1,000)
+// Absent when the simulation is unavailable (the export then publishes ratings only); nothing to budget.
+if (existsSync(`${data}scenario.json`)) check('scenario.json (What if, lazy)', gz(`${data}scenario.json`), 1200)   // 10,000 simulations (was 250 KB at 1,000)
 const teamFiles = readdirSync(`${data}team`)
 check('Largest team file', Math.max(...teamFiles.map(f => gz(`${data}team/${f}`))), 5)
 const usageDir = `${data}usage/`

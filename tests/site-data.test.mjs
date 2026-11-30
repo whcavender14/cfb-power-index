@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { validateSiteData } from '../scripts/validate_site_data.mjs'
@@ -40,7 +40,10 @@ test('rejects a record distribution that does not sum to the simulation count', 
   assert.ok(broken('team/alabama.json', d => { d.record_dist[0].count += 1 }).some(e => e.includes('record counts')))
 })
 test('rejects expected wins that differ from the distribution mean', () => {
-  assert.ok(broken('team/alabama.json', d => { const r = d.record_dist; r[0].count += 5; r[r.length - 1].count -= 5 }).some(e => e.includes('mean wins')))
+  // Needs a team whose season is not over (two or more possible records); late in the season some have only one.
+  const team = readdirSync(new URL('team/', src)).find(f => JSON.parse(readFileSync(new URL(`team/${f}`, src), 'utf8')).record_dist?.length > 1)
+  assert.ok(team, 'no team with an open record distribution')
+  assert.ok(broken(`team/${team}`, d => { const r = d.record_dist; r[0].count += 5; r[r.length - 1].count -= 5 }).some(e => e.includes('mean wins')))
 })
 test('rejects statistical leaders out of order', () => {
   assert.ok(broken('team/alabama.json', d => { d.leaders.receiving.reverse() }).some(e => e.includes('not sorted')))
