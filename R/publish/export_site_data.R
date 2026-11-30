@@ -265,13 +265,25 @@ if (!is.null(sim) && !is.null(sim$schedule) && !is.null(sim$team_power)) {
 # byte: seed (low 4 bits, 0 = not in the field) + 16 x conference title + 32 x CFP exit round 0-5. Simulated wins are
 # not stored: they equal known_wins plus the remaining games won (game_home / game_away give each game's team indices,
 # -1 = not FBS), which is checked here. (format 2; format 1, before 10,000 simulations, stored seed / wins / flags bytes.)
-scenario <- NULL
-if (!is.null(games) && !is.null(team_sim)) {
+scenario <- NULL; scenario_failed <- FALSE
+# The What-if data is a secondary product: a failure here must never block the weekly ratings/simulation publish.
+# On failure it logs full diagnostics, keeps the previous scenario.json, and lets the rest of the export finish.
+if (!is.null(games) && !is.null(team_sim)) tryCatch({
   fut <- games[games$status == "scheduled", ]
   reg <- as.data.frame(sim$games); reg <- reg[reg$game_type == "REG", ]
   gi <- match(paste(reg$week, reg$home_team, reg$away_team), paste(g$week, g$home_team, g$away_team))
   reg$game_id <- as.character(g$game_id)[gi]
   reg <- reg[reg$game_id %in% fut$game_id, ]
+  # Scheduled games the simulation did not play (e.g. unmatched names, postponed or non-simulated games) cannot be in the
+  # packed outcomes; drop them from the scenario game list rather than failing. The wins check below still proves consistency.
+  per_sim <- table(reg$sim)
+  sim_ids <- unique(reg$game_id)
+  if (!all(fut$game_id %in% sim_ids) || !all(per_sim == length(sim_ids))) {
+    message("Scenario: ", nrow(fut), " scheduled games, ", length(sim_ids), " simulated; games per sim ",
+            paste(range(per_sim), collapse = "-"), ". Not simulated: ",
+            paste(utils::head(fut$game_id[!fut$game_id %in% sim_ids], 20), collapse = ", "))
+    fut <- fut[fut$game_id %in% sim_ids, ]
+  }
   stopifnot(!any(reg$result == 0), all(table(reg$sim) == nrow(fut)))
   bits <- matrix(FALSE, nrow(fut), n_sims)
   bits[cbind(match(reg$game_id, fut$game_id), reg$sim)] <- reg$result > 0
@@ -330,7 +342,11 @@ if (!is.null(games) && !is.null(team_sim)) {
                    known_wins = I(as.integer(known_wins)), game_home = I(game_home), game_away = I(game_away),
                    layout = "games: n_games x ceil(n/8) bytes (bit s%8 of byte s/8 = sim s, 1 = home win); then packed: n_teams x n bytes (low 4 bits = seed, 16 = conf title, bits 5-7 = exit round); wins = known_wins + remaining games won",
                    data = base64_enc(as.raw(c(gbytes, tbytes))))
-}
+}, error = function(e) {
+  message("WARNING: scenario.json not refreshed (previous file kept): ", conditionMessage(e))
+  scenario <<- NULL; scenario_failed <<- TRUE
+  game_swing <<- NULL
+})
 
 # ---- Records to date (the results the ratings and simulation treat as known) ----
 records <- NULL
@@ -511,7 +527,7 @@ top_games <- if (!is.null(games) && !is.na(current_week)) {
 } else NULL
 
 # Playoff swing (win / lose) for each featured game, for the Home page cards. Display only.
-top_swing <- if (!is.null(top_games) && exists("game_swing")) Filter(length, setNames(lapply(top_games$game_id, game_swing), top_games$game_id)) else NULL
+top_swing <- if (!is.null(top_games) && exists("game_swing") && is.function(game_swing)) Filter(length, setNames(lapply(top_games$game_id, game_swing), top_games$game_id)) else NULL
 index <- list(meta = meta_block, teams = rows, top_games = top_games, top_swing = if (length(top_swing)) top_swing else NULL)
 history_doc <- NULL
 if (!is.null(rat)) {
@@ -575,7 +591,7 @@ write_site_json(list(meta = meta_block, method = list(
            sos_played = r4(pick(resume, id, "sos_played")), sos_played_rank = pick(resume, id, "sos_played_rank"),
            wins = pick(records, id, "w"), losses = pick(records, id, "l"), games = nrow(k), predictive_rank = pick(rat, id, "rank")),
       game_note(k)) })), file.path(site_out, "resume.json"))
-if (!is.null(scenario)) { scenario$meta <- meta_block; write_site_json(scenario, file.path(site_out, "scenario.json")) } else unlink(file.path(site_out, "scenario.json"))
+if (!is.null(scenario)) { scenario$meta <- meta_block; write_site_json(scenario, file.path(site_out, "scenario.json")) } else if (!scenario_failed) unlink(file.path(site_out, "scenario.json"))
 # Team files for teams no longer in the directory (renamed slug, left FBS) are removed, never left stale.
 stale <- setdiff(list.files(file.path(site_out, "team"), pattern = "[.]json$"), paste0(meta$slug, ".json"))
 if (length(stale)) { message("Removing stale team files: ", paste(stale, collapse = ", ")); unlink(file.path(site_out, "team", stale)) }
