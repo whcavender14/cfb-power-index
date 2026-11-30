@@ -120,11 +120,15 @@ if (!is.null(rat)) {
   hist_pts <- hist_pts[order(vapply(hist_pts, function(p) p$week, 0L))]
 }
 
-# Previous week (rank and rating movement sitewide) = the same history, week - 1, published or reconstructed.
+# Previous week (rank and rating movement sitewide) = the same history, the latest week before this one, published or
+# reconstructed. Usually week - 1; after a missed weekly run it is the last week that exists (compared_to_week says which).
 prev <- NULL; prev_week <- NA_integer_; prev_source <- NA_character_; prev_pt <- NULL
-if (!is.na(week) && !is.null(hist_pts[[sprintf("w%02d", week - 1L)]])) {
-  prev_pt <- hist_pts[[sprintf("w%02d", week - 1L)]]
-  prev <- prev_pt$fbs; prev_week <- week - 1L; prev_source <- prev_pt$source
+if (!is.na(week) && length(hist_pts)) {
+  hw <- vapply(hist_pts, function(p) p$week, 0L); hw <- hw[hw < week]
+  if (length(hw)) {
+    prev_week <- as.integer(max(hw)); prev_pt <- hist_pts[[sprintf("w%02d", prev_week)]]
+    prev <- prev_pt$fbs; prev_source <- prev_pt$source
+  }
 }
 
 # ---- Simulation-derived per-team quantities ----------------------------------
@@ -219,7 +223,7 @@ if (!is.null(sim) && !is.null(sim$schedule) && !is.null(sim$team_power)) {
   fbs_pow <- if (!is.null(rat)) rat$power_rating else tp
   z_weaker <- (pmin(hp, ap) - mean(fbs_pow)) / sd(fbs_pow)
   quality <- round(10 * plogis((z_weaker - Z_MID) / Z_SCALE) * (1 - (2 * p_home - 1)^2)^CLOSE_EXP, 1)
-  gs <- as.data.frame(sim$game_summary); gs <- gs[gs$game_type == "REG", ]
+  gs <- as.data.frame(sim$game_summary); gs <- gs[gs$game_type %in% c("REG", "CONF_CHAMP"), ]   # title games are simulated too
   gsm <- match(paste(g$week, g$home_team, g$away_team), paste(gs$week, gs$home_team, gs$away_team))
   conf_game <- if ("conference_game" %in% names(g)) as.logical(g$conference_game) else
     (!is.na(g$home_conference) & g$home_conference == g$away_conference & g$home_conference != "FBS Independents")
@@ -265,24 +269,24 @@ if (!is.null(sim) && !is.null(sim$schedule) && !is.null(sim$team_power)) {
 # byte: seed (low 4 bits, 0 = not in the field) + 16 x conference title + 32 x CFP exit round 0-5. Simulated wins are
 # not stored: they equal known_wins plus the remaining games won (game_home / game_away give each game's team indices,
 # -1 = not FBS), which is checked here. (format 2; format 1, before 10,000 simulations, stored seed / wins / flags bytes.)
-scenario <- NULL; scenario_failed <- FALSE
+scenario <- NULL
 # The What-if data is a secondary product: a failure here must never block the weekly ratings/simulation publish.
-# On failure it logs full diagnostics, keeps the previous scenario.json, and lets the rest of the export finish.
+# On failure it logs full diagnostics and publishes no scenario.json (the validator rejects a stale or partial one;
+# the What if page treats a missing file as unavailable), and the rest of the export finishes.
 if (!is.null(games) && !is.null(team_sim)) tryCatch({
   fut <- games[games$status == "scheduled", ]
-  reg <- as.data.frame(sim$games); reg <- reg[reg$game_type == "REG", ]
+  reg <- as.data.frame(sim$games); reg <- reg[reg$game_type %in% c("REG", "CONF_CHAMP"), ]   # scheduled title games are part of the season
   gi <- match(paste(reg$week, reg$home_team, reg$away_team), paste(g$week, g$home_team, g$away_team))
   reg$game_id <- as.character(g$game_id)[gi]
   reg <- reg[reg$game_id %in% fut$game_id, ]
-  # Scheduled games the simulation did not play (e.g. unmatched names, postponed or non-simulated games) cannot be in the
-  # packed outcomes; drop them from the scenario game list rather than failing. The wins check below still proves consistency.
+  # Every scheduled game must be in the packed outcomes (validate_site_data.mjs checks it); say exactly which are not.
   per_sim <- table(reg$sim)
   sim_ids <- unique(reg$game_id)
   if (!all(fut$game_id %in% sim_ids) || !all(per_sim == length(sim_ids))) {
-    message("Scenario: ", nrow(fut), " scheduled games, ", length(sim_ids), " simulated; games per sim ",
-            paste(range(per_sim), collapse = "-"), ". Not simulated: ",
-            paste(utils::head(fut$game_id[!fut$game_id %in% sim_ids], 20), collapse = ", "))
-    fut <- fut[fut$game_id %in% sim_ids, ]
+    miss <- fut[!fut$game_id %in% sim_ids, ]
+    stop(nrow(fut), " scheduled games, ", length(sim_ids), " simulated; games per sim ",
+         paste(range(per_sim), collapse = "-"), ". Not simulated: ",
+         paste(utils::head(sprintf("%s wk%s %s @ %s", miss$game_id, miss$week, miss$away_team, miss$home_team), 20), collapse = "; "))
   }
   stopifnot(!any(reg$result == 0), all(table(reg$sim) == nrow(fut)))
   bits <- matrix(FALSE, nrow(fut), n_sims)
@@ -343,8 +347,8 @@ if (!is.null(games) && !is.null(team_sim)) tryCatch({
                    layout = "games: n_games x ceil(n/8) bytes (bit s%8 of byte s/8 = sim s, 1 = home win); then packed: n_teams x n bytes (low 4 bits = seed, 16 = conf title, bits 5-7 = exit round); wins = known_wins + remaining games won",
                    data = base64_enc(as.raw(c(gbytes, tbytes))))
 }, error = function(e) {
-  message("WARNING: scenario.json not refreshed (previous file kept): ", conditionMessage(e))
-  scenario <<- NULL; scenario_failed <<- TRUE
+  message("WARNING: scenario.json not published: ", conditionMessage(e))
+  scenario <<- NULL
   game_swing <<- NULL
 })
 
@@ -591,7 +595,7 @@ write_site_json(list(meta = meta_block, method = list(
            sos_played = r4(pick(resume, id, "sos_played")), sos_played_rank = pick(resume, id, "sos_played_rank"),
            wins = pick(records, id, "w"), losses = pick(records, id, "l"), games = nrow(k), predictive_rank = pick(rat, id, "rank")),
       game_note(k)) })), file.path(site_out, "resume.json"))
-if (!is.null(scenario)) { scenario$meta <- meta_block; write_site_json(scenario, file.path(site_out, "scenario.json")) } else if (!scenario_failed) unlink(file.path(site_out, "scenario.json"))
+if (!is.null(scenario)) { scenario$meta <- meta_block; write_site_json(scenario, file.path(site_out, "scenario.json")) } else unlink(file.path(site_out, "scenario.json"))
 # Team files for teams no longer in the directory (renamed slug, left FBS) are removed, never left stale.
 stale <- setdiff(list.files(file.path(site_out, "team"), pattern = "[.]json$"), paste0(meta$slug, ".json"))
 if (length(stale)) { message("Removing stale team files: ", paste(stale, collapse = ", ")); unlink(file.path(site_out, "team", stale)) }

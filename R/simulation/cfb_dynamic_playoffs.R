@@ -226,10 +226,20 @@ assert_dynamic_playoff_output <- function(sim, eligible_teams,
     stop("An ineligible team received a CFP seed.")
   }
 
+  # A team whose regular season is already over (the same win total in every
+  # simulation) can legitimately be a lock below the cutoff, e.g. a finished 9-3
+  # team with a strong resume. The guard targets locks that ignore simulated
+  # results, so it only applies to teams that still have games to play.
+  finished <- character(0)
+  if (all(c("team", "wins") %in% names(sim$standings))) {
+    spread <- dplyr::summarise(sim$standings, n = dplyr::n_distinct(.data$wins), .by = "team")
+    finished <- spread$team[spread$n == 1L]
+  }
   low_win_locks <- dplyr::filter(
     sim$overall,
     .data$wins < low_win_cutoff,
-    .data$playoff >= 1 - .Machine$double.eps
+    .data$playoff >= 1 - .Machine$double.eps,
+    !.data$team %in% finished
   )
   if (nrow(low_win_locks)) {
     stop(

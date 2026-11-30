@@ -58,4 +58,13 @@ stopifnot(inherits(
   "try-error"
 ))
 
+# A finished season (same win total in every simulation) may be a lock below the cutoff.
+done_sim <- bad_sim
+done_sim$standings <- dplyr::mutate(seeded, wins = ifelse(team == "Team 14", 8L, sim + 9L))
+assert_dynamic_playoff_output(done_sim, eligible_teams = teams)
+# ...but a lock whose wins still vary across simulations is rejected.
+open_sim <- bad_sim
+open_sim$standings <- dplyr::mutate(seeded, wins = ifelse(team == "Team 14", 7L + sim, 10L))
+stopifnot(inherits(try(assert_dynamic_playoff_output(open_sim, eligible_teams = teams), silent = TRUE), "try-error"))
+
 cat("PASS: CFP seeds vary by simulated resume, exclude FCS, and reject low-win locks.\n")
