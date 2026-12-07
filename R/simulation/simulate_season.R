@@ -37,6 +37,7 @@ if (!exists("PRODUCTION")) source(file.path(PATHS$root, "config", "production.R"
 if (!exists("v5_build")) suppressPackageStartupMessages(source(PATHS$model_ops))
 if (!exists("production_build")) source(PATHS$production_model)
 source(PATHS$dynamic_cfp)
+source(file.path(PATHS$root, "R", "simulation", "conference_title_games.R"))
 
 # ---- Execution helpers: progress logging + parallel plan (no model logic) ----
 # cfbseedR::cfb_simulations() splits `simulations` into `chunks` and maps them with
@@ -162,6 +163,10 @@ run_season_simulation <- function(season = as.integer(Sys.getenv("CFB_SEASON", "
   g$away_team <- opponents$team[match(g$away_id, opponents$team_id)]
 
   games <- cfb_games_from_schedule(g)
+  # Conference title games are postseason rows in the provider's schedule; relabel them
+  # so they are simulated as part of the season (see conference_title_games.R).
+  stopifnot(nrow(games) == nrow(g))
+  games$game_type[classify_conference_title_games(g)] <- "CONF_CHAMP"
 
   # Final games before the cutoff are observed (including late-Saturday games
   # inside the ratings' 24h availability buffer). Later games are simulated.
